@@ -25,6 +25,7 @@ from redash.permissions import (
 from redash.serializers import (
     serialize_job,
     serialize_query_result,
+    serialize_query_result_to_anonymized_dsv,
     serialize_query_result_to_dsv,
     serialize_query_result_to_xlsx,
 )
@@ -120,6 +121,8 @@ def get_download_filename(query_result, query, filetype):
         filename = to_filename(query_name) if query_name != "" else str(query.id)
     else:
         filename = str(query_result.id)
+    if filetype == "anonymized":
+        return "{}_{}_anonymized.csv".format(filename, retrieved_at)
     return "{}_{}.{}".format(filename, retrieved_at, filetype)
 
 
@@ -291,7 +294,7 @@ class QueryResultResource(BaseResource):
 
         :param number query_id: The ID of the query whose results should be fetched
         :param number query_result_id: the ID of the query result to fetch
-        :param string filetype: Format to return. One of 'json', 'xlsx', or 'csv'. Defaults to 'json'.
+        :param string filetype: Format to return. One of 'json', 'xlsx', 'csv' or 'anonymized'. Defaults to 'json'.
 
         :<json number id: Query result ID
         :<json string query: Query that produced this result
@@ -355,6 +358,7 @@ class QueryResultResource(BaseResource):
                 "xlsx": self.make_excel_response,
                 "csv": self.make_csv_response,
                 "tsv": self.make_tsv_response,
+                "anonymized": self.make_anonymized_response,
             }
             response = response_builders[filetype](query_result)
 
@@ -389,6 +393,11 @@ class QueryResultResource(BaseResource):
     def make_tsv_response(query_result):
         headers = {"Content-Type": "text/tab-separated-values; charset=UTF-8"}
         return make_response(serialize_query_result_to_dsv(query_result, "\t"), 200, headers)
+
+    @staticmethod
+    def make_anonymized_response(query_result):
+        headers = {"Content-Type": "text/csv; charset=UTF-8"}
+        return make_response(serialize_query_result_to_anonymized_dsv(query_result, ","), 200, headers)
 
     @staticmethod
     def make_excel_response(query_result):

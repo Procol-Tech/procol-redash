@@ -443,7 +443,9 @@ class QueryResult {
   }
 
   getName(queryName, fileType) {
-    return `${queryName.replace(/ /g, "_") + moment(this.getUpdatedAt()).format("_YYYY_MM_DD")}.${fileType}`;
+    const name = queryName.replace(/ /g, "_") + moment(this.getUpdatedAt()).format("_YYYY_MM_DD");
+    // "anonymized" is a CSV with identity data replaced (redash/serializers/anonymized.py)
+    return fileType === "anonymized" ? `${name}_anonymized.csv` : `${name}.${fileType}`;
   }
 
   static getByQueryId(id, parameters, applyAutoLimit, maxAge) {

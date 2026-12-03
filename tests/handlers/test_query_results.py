@@ -432,6 +432,39 @@ class TestQueryResultExcelResponse(BaseTestCase):
         self.assertEqual(rv.status_code, 200)
 
 
+class TestQueryResultAnonymizedResponse(BaseTestCase):
+    def test_renders_anonymized_csv(self):
+        query = self.factory.create_query(name="vendor list")
+        data = {
+            "rows": [{"id": 7, "vendor_name": "Sample Traders Pvt Ltd", "email": "a@b.in"}],
+            "columns": [
+                {"name": "id", "type": "integer"},
+                {"name": "vendor_name", "type": "string"},
+                {"name": "email", "type": "string"},
+            ],
+        }
+        query_result = self.factory.create_query_result(data=data)
+
+        rv = self.make_request(
+            "get",
+            "/api/queries/{}/results/{}.anonymized".format(query.id, query_result.id),
+            is_json=False,
+        )
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(rv.headers["Content-Type"], "text/csv; charset=UTF-8")
+        self.assertIn("_anonymized.csv", rv.headers["Content-Disposition"])
+        body = rv.data.decode("utf-8")
+        self.assertEqual(body.splitlines(), ["id,vendor_name,email", "7,Company_1,Email_1"])
+
+    def test_needs_access_to_the_data_source(self):
+        query_result = self.factory.create_query_result(
+            data_source=self.factory.create_data_source(group=self.factory.create_group())
+        )
+
+        rv = self.make_request("get", "/api/query_results/{}.anonymized".format(query_result.id), is_json=False)
+        self.assertEqual(rv.status_code, 403)
+
+
 class TestJobResource(BaseTestCase):
     def test_cancels_queued_queries(self):
         QUEUED = 1
