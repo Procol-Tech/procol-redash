@@ -45,6 +45,9 @@ CELERY_RESULT_EXPIRES = int(os.environ.get(
 QUERY_RESULTS_CLEANUP_ENABLED = parse_boolean(os.environ.get("REDASH_QUERY_RESULTS_CLEANUP_ENABLED", "true"))
 QUERY_RESULTS_CLEANUP_COUNT = int(os.environ.get("REDASH_QUERY_RESULTS_CLEANUP_COUNT", "100"))
 QUERY_RESULTS_CLEANUP_MAX_AGE = int(os.environ.get("REDASH_QUERY_RESULTS_CLEANUP_MAX_AGE", "7"))
+# "Download as Anonymized CSV File" runs in the web server (30 s gunicorn timeout here): larger results
+# are refused with a message.
+ANONYMIZED_DOWNLOAD_MAX_ROWS = int(os.environ.get("REDASH_ANONYMIZED_DOWNLOAD_MAX_ROWS", "20000"))
 
 SCHEMAS_REFRESH_SCHEDULE = int(os.environ.get("REDASH_SCHEMAS_REFRESH_SCHEDULE", 30))
 SCHEMAS_REFRESH_QUEUE = os.environ.get("REDASH_SCHEMAS_REFRESH_QUEUE", "celery")
