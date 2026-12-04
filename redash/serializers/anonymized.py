@@ -148,13 +148,18 @@ NOT_IDENTITY_RE = regex.compile(
     r"|version|attempts|at|on|date|template|flag|mode|limit|config|key|setting|settings)$|^total_",
     IGNORE,
 )
+# Places and catalogue words, not people: "Mumbai", "Raw Material". Scanned, never replaced as names,
+# both bare (`city`) and as `<word>_name` (`city_name`).
+CATALOGUE_WORDS = (
+    r"category|commodity|city|country|zone|plant|location|warehouse|department|division|grade|material|product"
+    r"|service|family|variant|section|module|workflow"
+)
 SAFE_NAME_RE = regex.compile(
-    r"^(product|commodity|category|template|unit|uom|item|material|service|plant|module|form|widget|field|attribute"
-    r"|tag|zone|city|state|country|currency|status|event|stage|step|workflow|quality|lot|section|column|tab|report"
-    r"|approval|condition|permission|role|resource|class|job|queue|worker|table|key|file|document|attachment|sheet"
-    r"|location|warehouse|department|division|cost_center|wbs|line|visualization|chart|machinery|certificate"
-    r"|selling_city|buying_city|buying_zone|buying_location|selling_location|family|source|channel|bucket|model"
-    r"|variant|grade|specification|spec)_?names?$",
+    r"^(" + CATALOGUE_WORDS + r"|template|unit|uom|item|form|widget|field|attribute|tag|state|currency|status|event"
+    r"|stage|step|quality|lot|column|tab|report|approval|condition|permission|role|resource|class|job|queue|worker"
+    r"|table|key|file|document|attachment|sheet|cost_center|wbs|line|visualization|chart|machinery|certificate"
+    r"|selling_city|buying_city|buying_zone|buying_location|selling_location|source|channel|bucket|model"
+    r"|specification|spec)_?names?$",
     IGNORE,
 )
 PERSON_RE = regex.compile(
@@ -190,12 +195,7 @@ KEEP_RE = regex.compile(
     r"|^(is|has|can|should)_",
     IGNORE,
 )
-# Places and catalogue words, not people: "Mumbai", "Raw Material". Scanned, not replaced as names.
-SAFE_WORD_RE = regex.compile(
-    r"^(category|commodity|city|country|zone|region|district|plant|location|warehouse|department|division|grade"
-    r"|material|product|service|segment|family|variant|brand|make|section|module|workflow)$",
-    IGNORE,
-)
+SAFE_WORD_RE = regex.compile(r"^(" + CATALOGUE_WORDS + r"|region|district|segment|brand|make)$", IGNORE)
 ID_SUFFIX_RE = regex.compile(
     r"(_id|_ids|_uuid|_ref|_at|_on|_date|_type|_status|_code|_no|_number|_count|_version|_kind|_mode)$", IGNORE
 )
@@ -359,7 +359,11 @@ FSSAI_LABEL_RE = regex.compile(r"\b((?:fssai|licen[cs]e)[^0-9\n]{0,25})(\d{14})\
 JWT_RE = regex.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b", ASCII)
 EMAIL_RE = regex.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b", ASCII)
 GSTIN_RE = regex.compile(r"\b[0-3][0-9][A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b", IGNORE | ASCII)
-PAN_RE = regex.compile(r"\b[A-Z]{3}[ABCFGHJLPTK][A-Z][0-9]{4}[A-Z]\b", IGNORE | ASCII)
+PAN_RE = regex.compile(r"\b[A-Z]{3}[ABCFGHJLPTK][A-Z][0-9]{4}[A-Z]\b", ASCII)
+# "pan abcpe1234f": small letters are a PAN only next to the word, so codes like batch2024a stay.
+PAN_LABEL_RE = regex.compile(
+    r"\b(pan\b[^A-Za-z0-9\n]{0,12})([A-Z]{3}[ABCFGHJLPTK][A-Z][0-9]{4}[A-Z])\b", IGNORE | ASCII
+)
 IFSC_RE = regex.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", ASCII)
 AADHAAR_RE = regex.compile(r"\b[2-9][0-9]{3}[ -][0-9]{4}[ -][0-9]{4}\b", ASCII)
 AADHAAR_LABEL_RE = regex.compile(r"\b((?:aadh?aa?r|uid)[^0-9\n]{0,20})([2-9][0-9]{11})\b", IGNORE | ASCII)
@@ -367,19 +371,22 @@ ACCOUNT_RE = regex.compile(
     r"\b(a/c|acc(?:ount)?\.?\s*(?:no|number|num)?\.?|account_number|acc_no)([\"']?\s*[:#=-]?\s*[\"']?)(\d{9,18})\b",
     IGNORE | ASCII,
 )
-IN_PHONE_RE = regex.compile(r"(?<![\w+])(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)", ASCII)
+# An Indian mobile number (98765 43210), and what may come before it (+91, 91, 0).
+MOBILE = r"[6-9]\d{4}[\s-]?\d{5}"
+MOBILE_PREFIX = r"(?:\+?91[\s-]?|0)?"
+IN_PHONE_RE = regex.compile(r"(?<![\w+])" + MOBILE_PREFIX + MOBILE + r"(?!\d)", ASCII)
 # A bare 10-digit number right after an id label is the id, not a phone: "RFQ 7012345678", "PO# 9000123456".
 ID_LABEL_RE = regex.compile(
-    r"(?:\b(?:rfq|rfx|po|pr|so|order|invoice|inv|ticket|tr|grn|bill|doc|ref|sap|vendor|item|id|no|number)\b\.?|#)"
-    r"\s*[:#-]?\s*$",
+    r"(?:\b(?:rfq|rfx|po|pr|so|order|invoice|inv|ticket|tr|grn|bill|doc|ref|sap)\b\.?|#)" r"\s*[:#-]?\s*$",
     IGNORE,
 )
-# In kept columns (codes, references) a phone is replaced only when it is clearly one.
+# A phone that is clearly one: after a phone word ("Mobile No. 98...") or with +91. These are also
+# replaced in kept columns (codes, references), where a bare 10-digit number is left alone.
 LABELLED_PHONE_RE = regex.compile(
-    r"\b((?:call|ph(?:one)?|mob(?:ile)?|tel|whatsapp|contact)\b[^0-9\n]{0,10})((?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5})"
-    r"(?!\d)|\+91[\s-]?[6-9]\d{4}[\s-]?\d{5}(?!\d)",
+    r"\b((?:call|ph(?:one)?|mob(?:ile)?|tel|whatsapp|contact)\b[^0-9\n]{0,12})(" + MOBILE_PREFIX + MOBILE + r")(?!\d)",
     IGNORE | ASCII,
 )
+PLUS91_PHONE_RE = regex.compile(r"\+91[\s-]?" + MOBILE + r"(?!\d)", ASCII)
 INTL_PHONE_RE = regex.compile(r"(?<![\w+])\+(?!91)\d{1,3}[\s.-]?(?:\(?\d{1,5}\)?[\s.-]?){2,5}\d{2,5}\b", ASCII)
 IPV4_RE = regex.compile(r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b", ASCII)
 SECRET_SCHEME_RE = regex.compile(r"^(Bearer|Basic|Token)$")
@@ -424,25 +431,23 @@ def _labelled(kind, check=None):
     return sub
 
 
-def _labelled_phone(state, m):
-    if m.group(2) is None:  # the "+91 ..." form
-        return state.token("Phone", m.group(0))
-    return m.group(1) + state.token("Phone", m.group(2))
-
-
 def _whole(kind):
     return lambda state, m: state.token(kind, m.group(0))
+
+
+def _remove(state, m):
+    return REMOVED
 
 
 # (pattern, replacement, also in light_scan). Order matters: links and secrets first, then the
 # formats that contain other formats (a GSTIN holds a PAN), then the loose ones (phones).
 SCAN_RULES = [
-    (ENCODED_RE, lambda state, m: REMOVED, True),
+    (ENCODED_RE, _remove, True),
     (FILE_URL_RE, lambda state, m: state.file_token(m.group(0)), True),
     (URL_SECRET_RE, lambda state, m: m.group(1) + REMOVED, True),
     (BEARER_RE, lambda state, m: m.group(1) + " " + REMOVED, False),
     (JSON_SECRET_RE, lambda state, m: _json_secret(m), False),
-    (JWT_RE, lambda state, m: REMOVED, True),
+    (JWT_RE, _remove, True),
     (EMAIL_RE, _whole("Email"), True),
     (GSTIN_RE, _whole("GSTIN"), True),
     (UDYAM_RE, _whole("Certificate"), True),
@@ -452,17 +457,19 @@ SCAN_RULES = [
     (UDYOG_AADHAAR_RE, _whole("Certificate"), False),
     (FSSAI_LABEL_RE, _labelled("Certificate"), False),
     (PAN_RE, _whole("PAN"), True),
+    (PAN_LABEL_RE, _labelled("PAN"), True),
     (IFSC_RE, _whole("IFSC"), False),
     (AADHAAR_RE, _aadhaar, True),
     (AADHAAR_LABEL_RE, _labelled("Aadhaar", verhoeff_valid), False),
     (ACCOUNT_RE, lambda state, m: m.group(1) + m.group(2) + state.token("Account", m.group(3)), False),
-    (LABELLED_PHONE_RE, _labelled_phone, True),
+    (LABELLED_PHONE_RE, _labelled("Phone"), True),
+    (PLUS91_PHONE_RE, _whole("Phone"), True),
     (IN_PHONE_RE, _phone, False),
     (INTL_PHONE_RE, _intl_phone, False),
     (IPV4_RE, _whole("IP"), False),
 ]
 LIGHT_RULES = [(pattern, sub) for pattern, sub, light in SCAN_RULES if light]
-TEXT_RULES = [(pattern, sub) for pattern, sub, light in SCAN_RULES if pattern is not LABELLED_PHONE_RE]
+TEXT_RULES = [(pattern, sub) for pattern, sub, light in SCAN_RULES]
 
 
 def _apply(state, s, rules):
@@ -501,7 +508,6 @@ IDENTITY_TEXT_RE = regex.compile(
     r"|account_number)\b",
     IGNORE,
 )
-TOKEN_NUMBER_KINDS = frozenset(["Phone", "Aadhaar", "Account", "Value", "Certificate"])
 # An uploaded file in JSON: {"label": "GST Certificate - <company>.pdf", "url": "https://...s3..."}
 FILE_LINK_KEYS = frozenset(["url", "public_url", "file_url", "download_url", "signed_url"])
 FILE_LABEL_KEYS = frozenset(["label", "name", "title", "file_name", "filename", "original_filename"])
@@ -523,6 +529,15 @@ def _looks_like_timestamp(digits):
 
 def _is_number(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _replace(state, plan, v):
+    """What a token or redact plan puts in place of the value; None when the value is kept or scanned."""
+    if plan["action"] == "token":
+        return state.token(plan["kind"] or "Value", v)
+    if plan["action"] == "redact":
+        return REMOVED
+    return None
 
 
 def key_plan(key, value, identity):
@@ -554,16 +569,11 @@ def anon_value(state, key, v, identity, depth):
         digits = _text(v).strip()
         if LICENCE_NUMBER_RE.match(digits) and not _looks_like_timestamp(digits):
             return state.token("Certificate", v)
+    replaced = _replace(state, p, v)
+    if replaced is not None:
+        return replaced
     if isinstance(v, (int, float)):
-        if p["action"] == "redact":
-            return REMOVED
-        if p["action"] == "token" and p["kind"] in TOKEN_NUMBER_KINDS:
-            return state.token(p["kind"], v)
         return v
-    if p["action"] == "token":
-        return state.token(p["kind"] or "Value", v)
-    if p["action"] == "redact":
-        return REMOVED
     if p["action"] == "keep":
         return light_scan(state, v)
     return deep_scan(state, v, depth + 1)
@@ -581,10 +591,12 @@ def anon_object(state, obj, depth):
     )
     out = {}
     for k, v in obj.items():
+        # a key can itself be data: approvals keyed by email, amounts keyed by vendor name
+        key = scan_text(state, k) if isinstance(k, str) else k
         if link and str(k).lower() in FILE_LABEL_KEYS and isinstance(v, str) and v:
-            out[k] = state.file_token(link, v)
+            out[key] = state.file_token(link, v)
         else:
-            out[k] = anon_value(state, k, v, identity, depth)
+            out[key] = anon_value(state, k, v, identity, depth)
     return out
 
 
@@ -598,12 +610,7 @@ def kv_text(state, text):
     identity = bool(IDENTITY_TEXT_RE.search(text))
 
     def sub(key, val):
-        p = key_plan(key, val, identity)
-        if p["action"] == "token":
-            return state.token(p["kind"] or "Value", val)
-        if p["action"] == "redact":
-            return REMOVED
-        return None
+        return _replace(state, key_plan(key, val, identity), val)
 
     def quoted(m):
         q, key, sep, vq, val = m.group(1, 2, 3, 4, 5)
@@ -713,13 +720,12 @@ def looks_structured(values):
     return any(isinstance(v, (dict, list)) or STRUCTURED_RE.search(_text(v)) for v in _non_empty(values)[:50])
 
 
-PHONE_NUMBER_RE = regex.compile(r"^(?:91|0)?[6-9]\d{9}$", ASCII)
+PHONE_NUMBER_RE = regex.compile(r"^(?:91|0)?" + MOBILE + r"$", ASCII)
 
 
 def looks_like_phones(values):
-    """Numbers stored as numbers that are all Indian mobile numbers (a `contact` column)."""
-    sample = [_text(v).strip() for v in _non_empty(values)]
-    return bool(sample) and all(PHONE_NUMBER_RE.match(s) for s in sample)
+    """Numbers stored as numbers that are mostly Indian mobile numbers (a `contact` column)."""
+    return _share(values, lambda s: bool(PHONE_NUMBER_RE.match(s)))
 
 
 def looks_short_numeric(values):
@@ -825,16 +831,14 @@ def classify_column(name, col_type, values, tables):
 def apply_cell(state, plan, v):
     if v is None or v == "":
         return v
-    action = plan["action"]
-    if action == "keep":
-        return light_scan(state, v) if isinstance(v, str) else (_json(v) if isinstance(v, (dict, list)) else v)
-    if action == "token":
-        return state.token(plan["kind"] or "Value", v)
-    if action == "scan":
+    replaced = _replace(state, plan, v)
+    if replaced is not None:
+        return replaced
+    if plan["action"] == "scan":
         return deep_scan(state, v, 0)
-    if action == "redact":
-        return REMOVED
-    return v
+    if isinstance(v, (dict, list)):  # JSON in a kept column (email_settings) still gets the light scan
+        return light_scan(state, _json(v))
+    return light_scan(state, v) if isinstance(v, str) else v
 
 
 # A name replaced in one column often appears again in free text (an event title that names

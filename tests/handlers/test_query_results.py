@@ -1,3 +1,6 @@
+from unittest.mock import patch
+
+from redash import settings
 from redash.handlers.query_results import error_messages, run_query
 from redash.models import db
 from tests import BaseTestCase
@@ -457,6 +460,18 @@ class TestQueryResultAnonymizedResponse(BaseTestCase):
         self.assertEqual(rv.headers["Cache-Control"], "no-store")
         body = rv.data.decode("utf-8")
         self.assertEqual(body.splitlines(), ["id,vendor_name,email", "7,Company_1,Email_1"])
+
+    def test_refuses_a_result_over_the_row_limit(self):
+        query = self.factory.create_query()
+        data = {"rows": [{"id": i} for i in range(3)], "columns": [{"name": "id", "type": "integer"}]}
+        query_result = self.factory.create_query_result(data=data)
+
+        with patch.object(settings, "ANONYMIZED_DOWNLOAD_MAX_ROWS", 2):
+            rv = self.make_request(
+                "get", "/api/queries/{}/results/{}.anonymized".format(query.id, query_result.id), is_json=False
+            )
+        self.assertEqual(rv.status_code, 400)
+        self.assertIn("add a LIMIT", rv.json["message"])
 
     def test_needs_access_to_the_data_source(self):
         query_result = self.factory.create_query_result(

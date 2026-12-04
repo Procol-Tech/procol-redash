@@ -933,3 +933,53 @@ class ReviewCasesTest(TestCase):
         self.assertEqual(out["uid"], "a1b2c3")
         out, _ = run([("meta", "string")], [json.dumps({"value": "20240301123045"})])
         self.assertEqual(json.loads(out["meta"]), {"value": "20240301123045"})
+
+
+class SecondReviewTest(TestCase):
+    """Cases from the second review: labelled phones, JSON keys, JSON in kept columns, numbers in JSON."""
+
+    def test_phones_written_with_a_label_are_replaced_and_ids_stay(self):
+        cases = [
+            "Mobile No. 9876543210",
+            "Contact no: 9876543210",
+            "Phone number 9876543210",
+            "WhatsApp No 9876543210",
+            "vendor 9876543210",
+        ]
+        for text_in in cases:
+            with self.subTest(text=text_in):
+                out, text = run([("remarks", "string")], [text_in])
+                self.assertNotIn("9876543210", text)
+                out, text = run([("meta", "string")], [json.dumps({"note": text_in})])
+                self.assertNotIn("9876543210", text)
+        out, _ = run([("remarks", "string")], ["RFQ 7012345678, PO# 9000123456"])
+        self.assertEqual(out["remarks"], "RFQ 7012345678, PO# 9000123456")
+
+    def test_json_keys_are_scanned(self):
+        doc = {"approvals": {"test.user@example.com": "approved"}}
+        for value in (doc, json.dumps(doc)):
+            with self.subTest(stored_as=type(value).__name__):
+                out, text = run([("meta", "string")], [value])
+                self.assertNotIn("test.user@example.com", text)
+                self.assertEqual(json.loads(out["meta"]), {"approvals": {"Email_1": "approved"}})
+
+    def test_json_in_a_kept_column_gets_the_light_scan(self):
+        out, text = run([("email_settings", "string")], [{"cc": ["test.user@example.com"], "enabled": True}])
+        self.assertEqual(json.loads(out["email_settings"]), {"cc": ["Email_1"], "enabled": True})
+
+    def test_numbers_inside_json_with_a_token_rule_are_replaced(self):
+        out, text = run([("meta", "string")], [{"pincode": 400001, "latitude": 19.076, "qty": 3}])
+        got = json.loads(out["meta"])
+        self.assertEqual(got["qty"], 3)
+        self.assertNotIn("400001", text)
+        self.assertNotIn("19.076", text)
+
+    def test_a_contact_column_with_one_landline_is_still_replaced(self):
+        plan = W.classify_column("contact", "integer", [9876543210, 9123456789, 2223456789], set())
+        self.assertEqual(plan["kind"], "Phone")
+
+    def test_lowercase_codes_are_not_a_pan_unless_labelled(self):
+        out, _ = run([("ref_code", "string")], ["batch2024a"])
+        self.assertEqual(out["ref_code"], "batch2024a")
+        out, text = run([("remarks", "string")], ["PAN: abcpe1234f"])
+        self.assertNotIn("abcpe1234f", text)
