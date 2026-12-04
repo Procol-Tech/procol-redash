@@ -453,6 +453,8 @@ class TestQueryResultAnonymizedResponse(BaseTestCase):
         self.assertEqual(rv.status_code, 200)
         self.assertEqual(rv.headers["Content-Type"], "text/csv; charset=UTF-8")
         self.assertIn("_anonymized.csv", rv.headers["Content-Disposition"])
+        # never cached: after a rule change a new download must use the new rules
+        self.assertEqual(rv.headers["Cache-Control"], "no-store")
         body = rv.data.decode("utf-8")
         self.assertEqual(body.splitlines(), ["id,vendor_name,email", "7,Company_1,Email_1"])
 

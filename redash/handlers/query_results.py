@@ -308,7 +308,8 @@ class QueryResultResource(BaseResource):
         # This method handles two cases: retrieving result by id & retrieving result by query id.
         # They need to be split, as they have different logic (for example, retrieving by query id
         # should check for query parameters and shouldn't cache the result).
-        should_cache = query_result_id is not None
+        # the anonymized file is never cached: after a rule fix, a new download must use the new rules
+        should_cache = query_result_id is not None and filetype != "anonymized"
 
         query_result = None
         query = None
@@ -396,7 +397,7 @@ class QueryResultResource(BaseResource):
 
     @staticmethod
     def make_anonymized_response(query_result):
-        headers = {"Content-Type": "text/csv; charset=UTF-8"}
+        headers = {"Content-Type": "text/csv; charset=UTF-8", "Cache-Control": "no-store"}
         return make_response(serialize_query_result_to_anonymized_dsv(query_result, ","), 200, headers)
 
     @staticmethod

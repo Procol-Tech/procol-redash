@@ -1,4 +1,5 @@
 import json
+import time
 from unittest import TestCase
 
 from redash.serializers import anonymized as W
@@ -237,7 +238,7 @@ class AnonymizeTest(TestCase):
             [2, "Demo Alloys", "mail a@b.com"],
             [3, "sample traders  pvt ltd", None],
         ]
-        out, state = W.anonymize(cols, rows, W.plan_all(cols, rows, ""))
+        out, state = W.anonymize(rows, W.plan_all(cols, rows, ""))
         self.assertEqual([r[1] for r in out], ["Company_1", "Company_2", "Company_1"])
         self.assertEqual(out[1][2], "mail Email_1")
         self.assertIsNone(out[2][2])
@@ -253,7 +254,7 @@ class AnonymizeTest(TestCase):
             ["Demo City Plant", "Steel pipes for Demo city plant, urgent", "active"],
             ["Demo Ports Ltd", "Cranes (Demo Ports Ltd)", "draft"],
         ]
-        out, _ = W.anonymize(cols, rows, W.plan_all(cols, rows, ""))
+        out, _ = W.anonymize(rows, W.plan_all(cols, rows, ""))
         self.assertNotRegex(json.dumps(out).lower(), "city|demo ports")
         self.assertRegex(out[0][1], r"Steel pipes for (Name|Company)_1, urgent")
         self.assertEqual([r[2] for r in out], ["active", "draft"])
@@ -847,3 +848,88 @@ class NotTooMuchTest(TestCase):
     def test_codes_that_look_like_a_tan_or_a_plate_stay(self):
         out, _ = run([("sap_code", "string"), ("material_code", "string")], ["ABCD12345E", "GA12AB1234"])
         self.assertEqual((out["sap_code"], out["material_code"]), ("ABCD12345E", "GA12AB1234"))
+
+
+class ReviewCasesTest(TestCase):
+    """Cases found in review: speed, crashes, leaks and values that must stay."""
+
+    def test_a_cut_off_quoted_value_with_many_escapes_is_fast(self):
+        start = time.time()
+        out, _ = run([("remarks", "string")], ['message: "Dear Sir' + "\\n" * 5000 + "Please call 9876543210"])
+        self.assertLess(time.time() - start, 2)
+        self.assertIn("Phone_1", out["remarks"])
+
+    def test_many_rows_with_a_different_company_each_are_fast(self):
+        cols = [{"name": "vendor_name", "type": "string"}] + [
+            {"name": "remarks%d" % j, "type": "string"} for j in range(8)
+        ]
+        rows = [
+            dict(
+                [("vendor_name", "Vendor %d Traders Pvt Ltd" % i)]
+                + [("remarks%d" % j, "Quote from Vendor %d Traders Pvt Ltd" % i) for j in range(8)]
+            )
+            for i in range(5000)
+        ]
+        start = time.time()
+        out = W.anonymize_query_data({"columns": cols, "rows": rows}, "")["rows"]
+        self.assertLess(time.time() - start, 10)
+        self.assertEqual(out[4999]["remarks7"], "Quote from " + out[4999]["vendor_name"])
+
+    def test_kept_columns_are_not_touched_by_name_spreading(self):
+        out = W.anonymize_query_data(
+            {
+                "columns": [{"name": "vendor_state", "type": "string"}, {"name": "status", "type": "string"}],
+                "rows": [
+                    {"vendor_state": "Active", "status": "Active"},
+                    {"vendor_state": "Inactive", "status": "Draft"},
+                ],
+            },
+            "",
+        )["rows"]
+        self.assertEqual([r["status"] for r in out], ["Active", "Draft"])
+
+    def test_json_as_jsonb_and_as_text_give_the_same_result(self):
+        doc = {"contact": 9876543210, "rfq_id": 7012345678, "otp": 482913, "note": "call 9123456789"}
+        as_object, _ = run([("meta", "string")], [doc])
+        as_text, _ = run([("meta", "string")], [json.dumps(doc)])
+        self.assertEqual(json.loads(as_object["meta"]), json.loads(as_text["meta"]))
+        got = json.loads(as_text["meta"])
+        self.assertEqual(got, {"contact": "Phone_1", "rfq_id": 7012345678, "otp": "[removed]", "note": "call Phone_2"})
+
+    def test_very_deep_json_does_not_crash_or_pass_through(self):
+        out, _ = run([("meta", "string")], ["[" * 5000 + "]" * 5000])
+        self.assertTrue(out["meta"].startswith("["))
+        deep = {"email": "x@example.in"}
+        for _ in range(60):
+            deep = {"a": deep}
+        out, text = run([("meta", "string")], [deep])
+        self.assertNotIn("x@example.in", text)
+
+    def test_leaks_found_in_review(self):
+        cases = [
+            ([("login_mobile", "string")], ["9876543210"]),
+            ([("ref_no", "string")], ["call 9876543210"]),
+            ([("ref_no", "string")], ["+91 98765 43210"]),
+            ([("contact", "integer")], [9876543210]),
+            ([("remarks", "string")], ["call 919876543210"]),
+            ([("postal_code", "string")], ["411001"]),
+            ([("pin", "string")], ["411001"]),
+            ([("remarks", "string")], ["pan abcpe1234f gst 27abcde1234f1z5"]),
+        ]
+        for columns, row in cases:
+            with self.subTest(columns=columns):
+                _, text = run(columns, row)
+                for leak in ["9876543210", "98765 43210", "411001", "abcpe1234f", "27abcde1234f1z5"]:
+                    self.assertNotIn(leak, text)
+
+    def test_values_that_must_stay(self):
+        out, _ = run([("category", "string"), ("city", "string")], ["Raw Material", "Mumbai"])
+        self.assertEqual((out["category"], out["city"]), ("Raw Material", "Mumbai"))
+        out, _ = run(
+            [("remarks", "string")], ["RFQ 7012345678, PO# 9000123456, invoice MH-01-INV-2023 and GJ 24 PO 1001"]
+        )
+        self.assertEqual(out["remarks"], "RFQ 7012345678, PO# 9000123456, invoice MH-01-INV-2023 and GJ 24 PO 1001")
+        out, _ = run([("uid", "string")], ["a1b2c3"])
+        self.assertEqual(out["uid"], "a1b2c3")
+        out, _ = run([("meta", "string")], [json.dumps({"value": "20240301123045"})])
+        self.assertEqual(json.loads(out["meta"]), {"value": "20240301123045"})
