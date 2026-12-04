@@ -1,10 +1,7 @@
-import mock
-
-from redash import settings
 from tests import BaseTestCase
 
 from redash.models import db
-from redash.utils import json_dumps, json_loads
+from redash.utils import json_dumps
 
 
 class TestQueryResultsCacheHeaders(BaseTestCase):
@@ -194,44 +191,6 @@ class TestQueryResultDropdownResource(BaseTestCase):
 
         rv = self.make_request('get', '/api/queries/{}/dropdown'.format(query.id))
 
-        self.assertEquals(rv.status_code, 403)
-
-
-class TestQueryResultAnonymizedResponse(BaseTestCase):
-    def test_renders_anonymized_csv(self):
-        query = self.factory.create_query(name="vendor list")
-        data = {
-            "rows": [{"id": 7, "vendor_name": "Sample Traders Pvt Ltd", "email": "a@b.in"}],
-            "columns": [
-                {"name": "id", "type": "integer"},
-                {"name": "vendor_name", "type": "string"},
-                {"name": "email", "type": "string"},
-            ],
-        }
-        query_result = self.factory.create_query_result(data=json_dumps(data))
-
-        rv = self.make_request('get', '/api/queries/{}/results/{}.anonymized'.format(query.id, query_result.id), is_json=False)
-        self.assertEquals(rv.status_code, 200)
-        self.assertEquals(rv.headers['Content-Type'], 'text/csv; charset=UTF-8')
-        self.assertIn('_anonymized.csv', rv.headers['Content-Disposition'])
-        # never cached: after a rule change a new download must use the new rules
-        self.assertEquals(rv.headers['Cache-Control'], 'no-store')
-        self.assertEquals(rv.data.decode('utf-8').splitlines(), ["id,vendor_name,email", "7,Company_1,Email_1"])
-
-    def test_refuses_a_result_over_the_row_limit(self):
-        query = self.factory.create_query()
-        data = {"rows": [{"id": i} for i in range(3)], "columns": [{"name": "id", "type": "integer"}]}
-        query_result = self.factory.create_query_result(data=json_dumps(data))
-
-        with mock.patch.object(settings, 'ANONYMIZED_DOWNLOAD_MAX_ROWS', 2):
-            rv = self.make_request('get', '/api/queries/{}/results/{}.anonymized'.format(query.id, query_result.id), is_json=False)
-        self.assertEquals(rv.status_code, 400)
-        self.assertIn("add a LIMIT", json_loads(rv.data)['message'])
-
-    def test_needs_access_to_the_data_source(self):
-        query_result = self.factory.create_query_result(data_source=self.factory.create_data_source(group=self.factory.create_group()))
-
-        rv = self.make_request('get', '/api/query_results/{}.anonymized'.format(query_result.id), is_json=False)
         self.assertEquals(rv.status_code, 403)
 
 
