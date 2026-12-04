@@ -10,7 +10,8 @@ from redash.permissions import (has_access, not_view_only, require_access,
                                 require_permission, view_only)
 from redash.tasks import QueryTask
 from redash.tasks.queries import enqueue_query
-from redash.utils import (collect_parameters_from_request, gen_query_hash, json_dumps, utcnow, to_filename)
+from redash.utils import (collect_parameters_from_request, gen_query_hash, json_dumps, json_loads, utcnow,
+                          to_filename)
 from redash.utils.parameterized_query import ParameterizedQuery, InvalidParameterError, dropdown_values
 
 
@@ -102,6 +103,8 @@ def get_download_filename(query_result, query, filetype):
         filename = to_filename(query.name) if query.name != '' else str(query.id)
     else:
         filename = str(query_result.id)
+    if filetype == 'anonymized':
+        return u"{}_{}_anonymized.csv".format(filename, retrieved_at)
     return u"{}_{}.{}".format(filename, retrieved_at, filetype)
 
 
@@ -216,7 +219,7 @@ class QueryResultResource(BaseResource):
 
         :param number query_id: The ID of the query whose results should be fetched
         :param number query_result_id: the ID of the query result to fetch
-        :param string filetype: Format to return. One of 'json', 'xlsx', or 'csv'. Defaults to 'json'.
+        :param string filetype: Format to return. One of 'json', 'xlsx', 'csv' or 'anonymized'. Defaults to 'json'.
 
         :<json number id: Query result ID
         :<json string query: Query that produced this result
@@ -230,7 +233,8 @@ class QueryResultResource(BaseResource):
         # This method handles two cases: retrieving result by id & retrieving result by query id.
         # They need to be split, as they have different logic (for example, retrieving by query id
         # should check for query parameters and shouldn't cache the result).
-        should_cache = query_result_id is not None
+        # the anonymized file is never cached: after a rule fix, a new download must use the new rules
+        should_cache = query_result_id is not None and filetype != 'anonymized'
 
         parameter_values = collect_parameters_from_request(request.args)
         max_age = int(request.args.get('maxAge', 0))
@@ -281,6 +285,8 @@ class QueryResultResource(BaseResource):
                 response = self.make_json_response(query_result)
             elif filetype == 'xlsx':
                 response = self.make_excel_response(query_result)
+            elif filetype == 'anonymized':
+                response = self.make_anonymized_response(query_result)
             else:
                 response = self.make_csv_response(query_result)
 
@@ -311,6 +317,23 @@ class QueryResultResource(BaseResource):
     def make_csv_response(query_result):
         headers = {'Content-Type': "text/csv; charset=UTF-8"}
         return make_response(query_result.make_csv_content(), 200, headers)
+
+    @staticmethod
+    def make_anonymized_response(query_result):
+        # time grows with the size of the data (a few big JSON cells per row), not only with rows:
+        # checked before parsing it
+        size = len(query_result.data)
+        if size > settings.ANONYMIZED_DOWNLOAD_MAX_BYTES:
+            abort(400, message="This result is {:.1f} MB. The anonymized download takes up to {:.1f} MB: "
+                               "select fewer columns or add a LIMIT to the query.".format(
+                                   size / 1048576.0, settings.ANONYMIZED_DOWNLOAD_MAX_BYTES / 1048576.0))
+        query_data = json_loads(query_result.data)  # parsed once: counted here, anonymized below
+        rows = len(query_data.get('rows') or [])
+        if rows > settings.ANONYMIZED_DOWNLOAD_MAX_ROWS:
+            abort(400, message="This result has {:,} rows. The anonymized download takes up to {:,}: "
+                               "add a LIMIT or a filter to the query.".format(rows, settings.ANONYMIZED_DOWNLOAD_MAX_ROWS))
+        headers = {'Content-Type': "text/csv; charset=UTF-8", 'Cache-Control': "no-store"}
+        return make_response(query_result.make_anonymized_csv_content(query_data), 200, headers)
 
     @staticmethod
     def make_excel_response(query_result):

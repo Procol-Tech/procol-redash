@@ -27,6 +27,7 @@ from redash.metrics import database  # noqa: F401
 from redash.query_runner import (get_configuration_schema_for_query_runner_type,
                                  get_query_runner)
 from redash.utils import generate_token, json_dumps, json_loads
+from redash.utils.anonymized import anonymize_query_data
 from redash.utils.configuration import ConfigurationContainer
 from redash.utils.parameterized_query import ParameterizedQuery
 
@@ -323,9 +324,16 @@ class QueryResult(db.Model, BelongsToOrgMixin):
         return self.data_source.groups
 
     def make_csv_content(self):
+        return self._csv_content(json_loads(self.data))
+
+    def make_anonymized_csv_content(self, query_data):
+        """query_data: this result's data, already parsed by the caller."""
+        return self._csv_content(anonymize_query_data(query_data, self.query_text))
+
+    @staticmethod
+    def _csv_content(query_data):
         s = cStringIO.StringIO()
 
-        query_data = json_loads(self.data)
         writer = csv.DictWriter(s, extrasaction="ignore", fieldnames=[col['name'] for col in query_data['columns']])
         writer.writer = utils.UnicodeWriter(s)
         writer.writeheader()
