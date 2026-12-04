@@ -269,9 +269,14 @@ def verhoeff_valid(digits):
 
 
 # ── tokens ───────────────────────────────────────────────────────────────────
+SEPARATORS_RE = re.compile(r"[\s/().-]")
+SPACES_RE = re.compile(r"\s+")
+NOT_DIGIT_RE = re.compile(r"\D")
+
+
 def _normalize(prefix, original):
     """(prefix, value to compare): one phone, plate or Aadhaar written several ways is one value."""
-    compact = re.sub(r"[\s/().-]", "", original)
+    compact = SEPARATORS_RE.sub("", original)
     if prefix == "Phone":
         digits = _digits(original)
         if compact.lstrip("+").isdigit() and len(digits) >= 10:
@@ -296,12 +301,17 @@ class State:
         self.maps = {}
         self.counters = {}
         self.originals = OrderedDict()  # placeholder -> original value, for the spread to free text
+        # text already scanned in this file -> its output: the same remark, status or JSON key comes back
+        # in many rows and columns, and once its tokens exist the output cannot change
+        self.scanned = {}
+        self.cells = {}
+        self.light = {}
 
     def token(self, kind, raw):
         if kind == "File":
             return self.file_token(raw)
         prefix, original = _normalize(kind, _text(raw).strip())
-        norm = re.sub(r"\s+", " ", original).lower()
+        norm = SPACES_RE.sub(" ", original).lower()
         if prefix == "Name":
             # a name already known as a company or a person keeps that placeholder
             for known in ("Company", "Person"):
@@ -344,8 +354,10 @@ ENCODED_RE = re.compile(r"[A-Za-z0-9+/]{200,}={0,2}", ASCII)
 # Links to uploaded files (certificates, invoices, photos): the path names the company and, signed,
 # the link opens the file.
 FILE_TYPES = r"pdf|jpe?g|png|gif|webp|heic|tiff?|xlsx?|xlsm|csv|docx?|pptx?|zip|rar|7z|msg|eml|txt"
+# Bounded lengths (host 256, path 1024, as S3 allows): unbounded, a long run of links is read to its end
+# from every "http" in it, and its time grows with the square of its length.
 STORAGE_HOST = (
-    r"https?://[^\s\"'<>]*(?:amazonaws\.com|storage\.googleapis\.com|blob\.core\.windows\.net|cloudfront\.net)/"
+    r"https?://[^\s\"'<>]{0,256}(?:amazonaws\.com|storage\.googleapis\.com|blob\.core\.windows\.net|cloudfront\.net)/"
 )
 QUERY_STRING = r"(?:\?[^\s\"'<>]*)?"
 FILE_EXT_RE = re.compile(r"\.(" + FILE_TYPES + r")$", IGNORE)
@@ -355,7 +367,7 @@ FILE_URL_RE = re.compile(
     # any other storage link
     + r"|" + STORAGE_HOST + r"[^\s\"'<>]*"
     # a link to a file anywhere else
-    + r"|https?://[^\s\"'<>?]+\.(?:" + FILE_TYPES + r")" + QUERY_STRING,
+    + r"|https?://[^\s\"'<>?]{1,1024}\.(?:" + FILE_TYPES + r")" + QUERY_STRING,
     IGNORE | ASCII,
 )
 # Indian number plates (MH12AB1234, MH 12 A 1234, KA-01-AB-1234, 22BH1234AA). Only real state codes,
@@ -373,7 +385,9 @@ CIN_RE = re.compile(r"\b[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}\b", ASCII)
 TAN_RE = re.compile(r"\b[A-Z]{4}\d{5}[A-Z]\b", ASCII)
 FSSAI_LABEL_RE = re.compile(r"\b((?:fssai|licen[cs]e)[^0-9\n]{0,25})(\d{14})\b", IGNORE | ASCII)
 JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b", ASCII)
-EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b", ASCII)
+# The part before @ is at most 64 characters (RFC 5321): unbounded, a long "a.a.a..." cell is read again
+# from every dot, and its time grows with the square of its length.
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b", ASCII)
 GSTIN_RE = re.compile(r"\b[0-3][0-9][A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b", IGNORE | ASCII)
 PAN_RE = re.compile(r"\b[A-Z]{3}[ABCFGHJLPTK][A-Z][0-9]{4}[A-Z]\b", ASCII)
 # "pan abcpe1234f": small letters are a PAN only next to the word, so codes like batch2024a stay.
@@ -409,7 +423,7 @@ SECRET_SCHEME_RE = re.compile(r"^(Bearer|Basic|Token)$")
 
 
 def _digits(s):
-    return re.sub(r"\D", "", s)
+    return NOT_DIGIT_RE.sub("", s)
 
 
 def _json_secret(m):
@@ -455,49 +469,114 @@ def _remove(state, m):
     return REMOVED
 
 
-# (pattern, replacement, also in light_scan). Order matters: links and secrets first, then the
-# formats that contain other formats (a GSTIN holds a PAN), then the loose ones (phones).
+# What a text must contain for a rule to match at all, checked before running the rule: most cells
+# have no "@", no link, no secret word and no run of 4 digits, and skipping a rule is much cheaper
+# than running it. (s, lowercased s, digits: 0 none, 1 some, 2 four in a row) -> bool
+DIGIT_RE = re.compile(r"[0-9]")
+DIGIT_RUN_RE = re.compile(r"[0-9]{4}")
+SECRET_WORDS = ("pass", "token", "secret", "key", "otp", "verification", "cookie", "authorization")
+
+
+def _digits_in(s):
+    return 2 if DIGIT_RUN_RE.search(s) else 1 if DIGIT_RE.search(s) else 0
+
+
+def _has_digit(s, low, digit):
+    return digit > 0
+
+
+def _digit_run(s, low, digit):
+    return digit == 2
+
+
+def _intl(s, low, digit):
+    return digit > 0 and "+" in s
+
+
+def _long(s, low, digit):
+    return len(s) >= 200
+
+
+def _link(s, low, digit):
+    return "http" in low
+
+
+def _query_string(s, low, digit):
+    return "=" in s
+
+
+def _auth_scheme(s, low, digit):
+    return "Bearer" in s or "Basic" in s or "Token" in s
+
+
+def _secret_word(s, low, digit):
+    return (":" in s or "=" in s) and any(w in low for w in SECRET_WORDS)
+
+
+def _jwt(s, low, digit):
+    return "eyJ" in s
+
+
+def _at_sign(s, low, digit):
+    return "@" in s
+
+
+def _ip(s, low, digit):
+    return digit > 0 and "." in s
+
+
+# (pattern, replacement, also in light_scan, can match). Order matters: links and secrets first, then
+# the formats that contain other formats (a GSTIN holds a PAN), then the loose ones (phones).
 SCAN_RULES = [
-    (ENCODED_RE, _remove, True),
-    (FILE_URL_RE, lambda state, m: state.file_token(m.group(0)), True),
-    (URL_SECRET_RE, lambda state, m: m.group(1) + REMOVED, True),
-    (BEARER_RE, lambda state, m: m.group(1) + " " + REMOVED, False),
-    (JSON_SECRET_RE, lambda state, m: _json_secret(m), False),
-    (JWT_RE, _remove, True),
-    (EMAIL_RE, _whole("Email"), True),
-    (GSTIN_RE, _whole("GSTIN"), True),
-    (UDYAM_RE, _whole("Certificate"), True),
-    (CIN_RE, _whole("Certificate"), True),
-    (TAN_RE, _whole("Certificate"), False),
-    (VEHICLE_RE, _vehicle, False),
-    (UDYOG_AADHAAR_RE, _whole("Certificate"), False),
-    (FSSAI_LABEL_RE, _labelled("Certificate"), False),
-    (PAN_RE, _whole("PAN"), True),
-    (PAN_LABEL_RE, _labelled("PAN"), True),
-    (IFSC_RE, _whole("IFSC"), False),
-    (AADHAAR_RE, _aadhaar, True),
-    (AADHAAR_LABEL_RE, _labelled("Aadhaar", verhoeff_valid), False),
-    (ACCOUNT_RE, lambda state, m: m.group(1) + m.group(2) + state.token("Account", m.group(3)), False),
-    (LABELLED_PHONE_RE, _labelled("Phone"), True),
-    (PLUS91_PHONE_RE, _whole("Phone"), True),
-    (IN_PHONE_RE, _phone, False),
-    (INTL_PHONE_RE, _intl_phone, False),
-    (IPV4_RE, _whole("IP"), False),
+    (ENCODED_RE, _remove, True, _long),
+    (FILE_URL_RE, lambda state, m: state.file_token(m.group(0)), True, _link),
+    (URL_SECRET_RE, lambda state, m: m.group(1) + REMOVED, True, _query_string),
+    (BEARER_RE, lambda state, m: m.group(1) + " " + REMOVED, False, _auth_scheme),
+    (JSON_SECRET_RE, lambda state, m: _json_secret(m), False, _secret_word),
+    (JWT_RE, _remove, True, _jwt),
+    (EMAIL_RE, _whole("Email"), True, _at_sign),
+    (GSTIN_RE, _whole("GSTIN"), True, _digit_run),
+    (UDYAM_RE, _whole("Certificate"), True, _digit_run),
+    (CIN_RE, _whole("Certificate"), True, _digit_run),
+    (TAN_RE, _whole("Certificate"), False, _digit_run),
+    (VEHICLE_RE, _vehicle, False, _digit_run),
+    (UDYOG_AADHAAR_RE, _whole("Certificate"), False, _digit_run),
+    (FSSAI_LABEL_RE, _labelled("Certificate"), False, _digit_run),
+    (PAN_RE, _whole("PAN"), True, _digit_run),
+    (PAN_LABEL_RE, _labelled("PAN"), True, _digit_run),
+    (IFSC_RE, _whole("IFSC"), False, _has_digit),
+    (AADHAAR_RE, _aadhaar, True, _digit_run),
+    (AADHAAR_LABEL_RE, _labelled("Aadhaar", verhoeff_valid), False, _digit_run),
+    (ACCOUNT_RE, lambda state, m: m.group(1) + m.group(2) + state.token("Account", m.group(3)), False, _digit_run),
+    (LABELLED_PHONE_RE, _labelled("Phone"), True, _digit_run),
+    (PLUS91_PHONE_RE, _whole("Phone"), True, _digit_run),
+    (IN_PHONE_RE, _phone, False, _digit_run),
+    (INTL_PHONE_RE, _intl_phone, False, _intl),
+    (IPV4_RE, _whole("IP"), False, _ip),
 ]
-LIGHT_RULES = [(pattern, sub) for pattern, sub, light in SCAN_RULES if light]
-TEXT_RULES = [(pattern, sub) for pattern, sub, light in SCAN_RULES]
+LIGHT_RULES = [(pattern, sub, can_match) for pattern, sub, light, can_match in SCAN_RULES if light]
+TEXT_RULES = [(pattern, sub, can_match) for pattern, sub, light, can_match in SCAN_RULES]
 
 
 def _apply(state, s, rules):
-    for pattern, sub in rules:
-        s = pattern.sub(lambda m: sub(state, m), s)
+    low, digit = s.lower(), _digits_in(s)
+    for pattern, sub, can_match in rules:
+        if not can_match(s, low, digit):
+            continue
+        new = pattern.sub(lambda m: sub(state, m), s)
+        if new != s:
+            s, low, digit = new, new.lower(), _digits_in(new)
     return s
 
 
 def scan_text(state, text):
     if text is None or text == "":
         return text
-    return _apply(state, _text(text), TEXT_RULES)
+    s = _text(text)
+    out = state.scanned.get(s)
+    if out is None:
+        out = state.scanned[s] = _apply(state, s, TEXT_RULES)
+    return out
 
 
 def light_scan(state, text):
@@ -508,7 +587,10 @@ def light_scan(state, text):
     """
     if not isinstance(text, six.string_types) or text == "":
         return text
-    return _apply(state, text, LIGHT_RULES)
+    out = state.light.get(text)
+    if out is None:
+        out = state.light[text] = _apply(state, text, LIGHT_RULES)
+    return out
 
 
 # Keys inside JSON / YAML / Ruby-hash text follow the same rules as column names: an "email"
@@ -618,11 +700,15 @@ def anon_object(state, obj, depth):
 
 # 'key': 'value' | "key" => "value" | key: value (YAML line). Values of identity keys are
 # replaced; the rest is left to scan_text.
-KV_QUOTED_RE = re.compile(r"([\"']?)([A-Za-z_][\w]*)\1(\s*(?::|=>|=)\s*)u?([\"'])((?:\\.|(?!\4)[^\\\n])*)\4", ASCII)
+# A key starts at the start of a word (`2email: "x"` is not a key): trying one at every letter of a long
+# word takes time that grows with the square of its length.
+KV_QUOTED_RE = re.compile(r"([\"']?)(?<!\w)([A-Za-z_][\w]*)\1(\s*(?::|=>|=)\s*)u?([\"'])((?:\\.|(?!\4)[^\\\n])*)\4", ASCII)
 KV_YAML_RE = re.compile(r"^(\s*-?\s*)([A-Za-z_][\w]*)(:[ \t]+)(?![\"'{\[|>-])([^\n]+)$", re.M | ASCII)
 
 
 def kv_text(state, text):
+    if ":" not in text and "=" not in text:
+        return text  # no `key: value` or `key => value` in it
     identity = bool(IDENTITY_TEXT_RE.search(text))
 
     def sub(key, val):
@@ -924,7 +1010,12 @@ def apply_cell(state, plan, v):
     if replaced is not None:
         return replaced
     if plan["action"] == "scan":
-        return deep_scan(state, v, 0)
+        if not isinstance(v, six.string_types):
+            return deep_scan(state, v, 0)
+        out = state.cells.get(v)
+        if out is None:
+            out = state.cells[v] = deep_scan(state, v, 0)
+        return out
     if isinstance(v, (dict, list)):  # JSON in a kept column (email_settings) still gets the light scan
         return light_scan(state, _json(v))
     return light_scan(state, v) if isinstance(v, six.string_types) else v
@@ -952,37 +1043,49 @@ def _propagatable(tok, orig):
     )
 
 
+def _joined(v, spans, i, n):
+    """Words i..i+n-1 of v are one name: only spaces and name punctuation between them."""
+    return all(NAME_GAP_RE.match(v[spans[k][1] : spans[k + 1][0]]) for k in range(i, i + n - 1))
+
+
+def _spread(v, names, starts):
+    """v with every known name (as a word sequence) replaced by its token."""
+    spans = [(m.start(), m.end(), m.group(0).lower()) for m in WORD_RE.finditer(v)]
+    out, last, i = [], 0, 0
+    while i < len(spans):
+        for n in range(min(starts.get(spans[i][2], 0), len(spans) - i), 0, -1):
+            tok = names.get(tuple(w for _, _, w in spans[i : i + n]))
+            if tok and _joined(v, spans, i, n):
+                out += [v[last : spans[i][0]], tok]
+                last, i = spans[i + n - 1][1], i + n
+                break
+        else:
+            i += 1
+    return "".join(out) + v[last:] if out else v
+
+
 def propagate(state, rows, text_cols):
-    # Names are looked up as word sequences: each cell is read once, and at each word the next
-    # 1..8 words are looked up in a dict. The time grows with the size of the text, not with the
-    # number of names, even when many names share their first word ("Shree ...", "M/s ...").
-    names, longest = {}, 0
+    # Names are looked up as word sequences: each cell is read once, and only at a word that starts
+    # a name are the next words looked up in a dict. The time grows with the size of the text, not
+    # with the number of names, even when many names share their first word ("Shree ...", "M/s ...").
+    names, starts = {}, {}  # (words of a name) -> token; first word -> most words of a name it starts
     for tok, orig in state.originals.items():
-        words = WORD_RE.findall(orig.lower())
+        words = tuple(WORD_RE.findall(orig.lower()))
         if words and _propagatable(tok, orig):
-            names.setdefault(" ".join(words), tok)
-            longest = max(longest, len(words))
+            names.setdefault(words, tok)
+            starts[words[0]] = max(starts.get(words[0], 0), len(words))
     if not names or not text_cols:
         return rows
 
-    def joined(v, spans, i, n):
-        return all(NAME_GAP_RE.match(v[spans[k][1] : spans[k + 1][0]]) for k in range(i, i + n - 1))
+    done = {}  # the same text comes back in many rows
 
     def fix(v):
         if not isinstance(v, six.string_types) or len(v) < 4:
             return v
-        spans = [(m.start(), m.end(), m.group(0).lower()) for m in WORD_RE.finditer(v)]
-        out, last, i = [], 0, 0
-        while i < len(spans):
-            for n in range(min(longest, len(spans) - i), 0, -1):
-                tok = names.get(" ".join(w for _, _, w in spans[i : i + n]))
-                if tok and joined(v, spans, i, n):
-                    out += [v[last : spans[i][0]], tok]
-                    last, i = spans[i + n - 1][1], i + n
-                    break
-            else:
-                i += 1
-        return "".join(out) + v[last:] if out else v
+        out = done.get(v)
+        if out is None:
+            out = done[v] = _spread(v, names, starts)
+        return out
 
     cols = set(text_cols)
     return [[fix(v) if j in cols else v for j, v in enumerate(r)] for r in rows]
