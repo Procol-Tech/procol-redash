@@ -12,6 +12,7 @@ from __future__ import absolute_import, division, unicode_literals
 
 import json
 import re
+import unicodedata
 from collections import OrderedDict
 from datetime import datetime
 
@@ -20,6 +21,9 @@ import six
 IGNORE = re.IGNORECASE
 ASCII = getattr(re, "ASCII", 0)  # Python 2 `re` is ASCII by default
 UNICODE = re.UNICODE
+# Combining marks (\p{M}): Hindi vowel signs and viramas (श्री, गणेश). Python 2 `\w` does not match them,
+# so without this a Hindi name is cut into pieces and never seen as a name.
+MARKS = "".join(six.unichr(c) for c in range(0x300, 0x10000) if unicodedata.category(six.unichr(c)).startswith("M"))
 
 # Tables whose `name` column is a product / config name, needed to debug.
 # Not here on purpose: companies, company_leads, sb_users, contracts, teams, pinboards,
@@ -697,7 +701,7 @@ def extract_tables(sql):
 
 
 # ── column classification ────────────────────────────────────────────────────
-NAME_LIKE_RE = re.compile(r"^[^\W\d_](?:[^\W_]|[.&'()/,\- ]){1,79}$", UNICODE)
+NAME_LIKE_RE = re.compile(r"^[^\W\d_](?:[^\W_]|[" + MARKS + r".&'()/,\- ]){1,79}$", UNICODE)
 SHORT_NUMBER_RE = re.compile(r"^-?[\d,]*\.?\d+(e[+-]?\d+)?$", IGNORE | ASCII)
 STRUCTURED_RE = re.compile(r"^\s*[{\[]|^---\s")
 
@@ -932,7 +936,7 @@ def apply_cell(state, plan, v):
 # word (case and punctuation between words do not matter). Kept columns (status, codes) are
 # left alone, and a one-word name ("Active") is not spread.
 PROPAGATE_RE = re.compile(r"^(Company|Person|Name|Address)_")
-WORD_RE = re.compile(r"\w+", UNICODE)
+WORD_RE = re.compile(r"[\w" + MARKS + r"]+", UNICODE)
 # what may stand between two words of one name: "Sample Traders", "Pvt. Ltd.", "A & B", "Ltd (India)"
 NAME_GAP_RE = re.compile(r"^[\s.,&'()/-]{1,4}$")
 
