@@ -354,8 +354,8 @@ ENCODED_RE = re.compile(r"[A-Za-z0-9+/]{200,}={0,2}", ASCII)
 # Links to uploaded files (certificates, invoices, photos): the path names the company and, signed,
 # the link opens the file.
 FILE_TYPES = r"pdf|jpe?g|png|gif|webp|heic|tiff?|xlsx?|xlsm|csv|docx?|pptx?|zip|rar|7z|msg|eml|txt"
-# Bounded lengths (host 256, path 1024, as S3 allows): unbounded, a long run of links is read to its end
-# from every "http" in it, and its time grows with the square of its length.
+# Bounded lengths (host 256, link 2048, the usual URL limit): unbounded, a long run of links is read to its
+# end from every "http" in it, and its time grows with the square of its length.
 STORAGE_HOST = (
     r"https?://[^\s\"'<>]{0,256}(?:amazonaws\.com|storage\.googleapis\.com|blob\.core\.windows\.net|cloudfront\.net)/"
 )
@@ -367,7 +367,7 @@ FILE_URL_RE = re.compile(
     # any other storage link
     + r"|" + STORAGE_HOST + r"[^\s\"'<>]*"
     # a link to a file anywhere else
-    + r"|https?://[^\s\"'<>?]{1,1024}\.(?:" + FILE_TYPES + r")" + QUERY_STRING,
+    + r"|https?://[^\s\"'<>?]{1,2048}\.(?:" + FILE_TYPES + r")" + QUERY_STRING,
     IGNORE | ASCII,
 )
 # Indian number plates (MH12AB1234, MH 12 A 1234, KA-01-AB-1234, 22BH1234AA). Only real state codes,
@@ -385,9 +385,9 @@ CIN_RE = re.compile(r"\b[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}\b", ASCII)
 TAN_RE = re.compile(r"\b[A-Z]{4}\d{5}[A-Z]\b", ASCII)
 FSSAI_LABEL_RE = re.compile(r"\b((?:fssai|licen[cs]e)[^0-9\n]{0,25})(\d{14})\b", IGNORE | ASCII)
 JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b", ASCII)
-# The part before @ is at most 64 characters (RFC 5321): unbounded, a long "a.a.a..." cell is read again
-# from every dot, and its time grows with the square of its length.
-EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b", ASCII)
+# The part before @ is bounded (255, well above RFC 5321's 64, for long bounce addresses): unbounded, a long
+# "a.a.a..." cell is read again from every dot, and its time grows with the square of its length.
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{1,255}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b", ASCII)
 GSTIN_RE = re.compile(r"\b[0-3][0-9][A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b", IGNORE | ASCII)
 PAN_RE = re.compile(r"\b[A-Z]{3}[ABCFGHJLPTK][A-Z][0-9]{4}[A-Z]\b", ASCII)
 # "pan abcpe1234f": small letters are a PAN only next to the word, so codes like batch2024a stay.
