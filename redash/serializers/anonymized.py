@@ -921,7 +921,7 @@ def apply_cell(state, plan, v):
 # word (case and punctuation between words do not matter). Kept columns (status, codes) are
 # left alone, and a one-word name ("Active") is not spread.
 PROPAGATE_RE = regex.compile(r"^(Company|Person|Name|Address)_")
-WORD_RE = regex.compile(r"[\p{L}\p{N}_]+")
+WORD_RE = regex.compile(r"[\p{L}\p{M}\p{N}_]+")
 # what may stand between two words of one name: "Sample Traders", "Pvt. Ltd.", "A & B", "Ltd (India)"
 NAME_GAP_RE = regex.compile(r"^[\s.,&'()/-]{1,4}$")
 
