@@ -48,6 +48,7 @@ QUERY_RESULTS_CLEANUP_MAX_AGE = int(os.environ.get("REDASH_QUERY_RESULTS_CLEANUP
 # "Download as Anonymized CSV File" runs in the web server (30 s gunicorn timeout here): larger results
 # are refused with a message.
 ANONYMIZED_DOWNLOAD_MAX_ROWS = int(os.environ.get("REDASH_ANONYMIZED_DOWNLOAD_MAX_ROWS", "20000"))
+ANONYMIZED_DOWNLOAD_MAX_BYTES = int(os.environ.get("REDASH_ANONYMIZED_DOWNLOAD_MAX_BYTES", str(20 * 1024 * 1024)))
 
 SCHEMAS_REFRESH_SCHEDULE = int(os.environ.get("REDASH_SCHEMAS_REFRESH_SCHEDULE", 30))
 SCHEMAS_REFRESH_QUEUE = os.environ.get("REDASH_SCHEMAS_REFRESH_QUEUE", "celery")

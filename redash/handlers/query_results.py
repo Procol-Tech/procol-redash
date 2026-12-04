@@ -320,6 +320,13 @@ class QueryResultResource(BaseResource):
 
     @staticmethod
     def make_anonymized_response(query_result):
+        # time grows with the size of the data (a few big JSON cells per row), not only with rows:
+        # checked before parsing it
+        size = len(query_result.data)
+        if size > settings.ANONYMIZED_DOWNLOAD_MAX_BYTES:
+            abort(400, message="This result is {:.1f} MB. The anonymized download takes up to {:.1f} MB: "
+                               "select fewer columns or add a LIMIT to the query.".format(
+                                   size / 1048576.0, settings.ANONYMIZED_DOWNLOAD_MAX_BYTES / 1048576.0))
         query_data = json_loads(query_result.data)  # parsed once: counted here, anonymized below
         rows = len(query_data.get('rows') or [])
         if rows > settings.ANONYMIZED_DOWNLOAD_MAX_ROWS:

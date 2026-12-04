@@ -225,8 +225,9 @@ def _text(v):
         return ""
     if isinstance(v, bool):
         return "true" if v else "false"
-    if isinstance(v, float) and v.is_integer():
-        return six.text_type(int(v))
+    if isinstance(v, float):
+        # repr, as the plain CSV writes it: Python 2's str keeps only 12 digits (1234567.89101)
+        return six.text_type(int(v)) if v.is_integer() else six.text_type(repr(v))
     if isinstance(v, (dict, list)):
         return _json(v)
     return six.text_type(v)
@@ -306,6 +307,16 @@ class State:
         self.scanned = {}
         self.cells = {}
         self.light = {}
+        self.plans = {}  # (key, value, identity) -> plan, for values inside JSON
+
+    def key_plan(self, key, value, identity):
+        if not isinstance(value, six.string_types + NUMBER_TYPES) or len(_text(value)) > 200:
+            return key_plan(key, value, identity)
+        k = (key, value, identity)
+        p = self.plans.get(k)
+        if p is None:
+            p = self.plans[k] = key_plan(key, value, identity)
+        return p
 
     def token(self, kind, raw):
         if kind == "File":
@@ -388,6 +399,9 @@ JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8
 # The part before @ is bounded (255, well above RFC 5321's 64, for long bounce addresses): unbounded, a long
 # "a.a.a..." cell is read again from every dot, and its time grows with the square of its length.
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{1,255}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b", ASCII)
+# A UPI ID (rahul.sharma@okaxis): like an email, but a lowercase handle and no dot after the @ (emails
+# are already replaced; "PO@Hazira" is not a UPI ID, nor "123@ab=..." in a cookie).
+UPI_RE = re.compile(r"(?<![\w.-])[\w.-]{2,64}@[a-z]{2,32}(?![\w@=-]|\.\w)", ASCII)
 GSTIN_RE = re.compile(r"\b[0-3][0-9][A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b", IGNORE | ASCII)
 PAN_RE = re.compile(r"\b[A-Z]{3}[ABCFGHJLPTK][A-Z][0-9]{4}[A-Z]\b", ASCII)
 # "pan abcpe1234f": small letters are a PAN only next to the word, so codes like batch2024a stay.
@@ -489,52 +503,31 @@ def _digit_run(s, low, digit):
     return digit == 2
 
 
-def _intl(s, low, digit):
-    return digit > 0 and "+" in s
-
-
-def _long(s, low, digit):
-    return len(s) >= 200
-
-
-def _link(s, low, digit):
-    return "http" in low
-
-
-def _query_string(s, low, digit):
-    return "=" in s
-
-
-def _auth_scheme(s, low, digit):
-    return "Bearer" in s or "Basic" in s or "Token" in s
-
-
-def _secret_word(s, low, digit):
-    return (":" in s or "=" in s) and any(w in low for w in SECRET_WORDS)
-
-
-def _jwt(s, low, digit):
-    return "eyJ" in s
-
-
-def _at_sign(s, low, digit):
+def _has_at(s, low, digit):
     return "@" in s
-
-
-def _ip(s, low, digit):
-    return digit > 0 and "." in s
 
 
 # (pattern, replacement, also in light_scan, can match). Order matters: links and secrets first, then
 # the formats that contain other formats (a GSTIN holds a PAN), then the loose ones (phones).
 SCAN_RULES = [
-    (ENCODED_RE, _remove, True, _long),
-    (FILE_URL_RE, lambda state, m: state.file_token(m.group(0)), True, _link),
-    (URL_SECRET_RE, lambda state, m: m.group(1) + REMOVED, True, _query_string),
-    (BEARER_RE, lambda state, m: m.group(1) + " " + REMOVED, False, _auth_scheme),
-    (JSON_SECRET_RE, lambda state, m: _json_secret(m), False, _secret_word),
-    (JWT_RE, _remove, True, _jwt),
-    (EMAIL_RE, _whole("Email"), True, _at_sign),
+    (ENCODED_RE, _remove, True, lambda s, low, digit: len(s) >= 200),
+    (FILE_URL_RE, lambda state, m: state.file_token(m.group(0)), True, lambda s, low, digit: "http" in low),
+    (URL_SECRET_RE, lambda state, m: m.group(1) + REMOVED, True, lambda s, low, digit: "=" in s),
+    (
+        BEARER_RE,
+        lambda state, m: m.group(1) + " " + REMOVED,
+        False,
+        lambda s, low, digit: "Bearer" in s or "Basic" in s or "Token" in s,
+    ),
+    (
+        JSON_SECRET_RE,
+        lambda state, m: _json_secret(m),
+        False,
+        lambda s, low, digit: (":" in s or "=" in s) and any(w in low for w in SECRET_WORDS),
+    ),
+    (JWT_RE, _remove, True, lambda s, low, digit: "eyJ" in s),
+    (EMAIL_RE, _whole("Email"), True, _has_at),
+    (UPI_RE, _whole("Value"), False, _has_at),
     (GSTIN_RE, _whole("GSTIN"), True, _digit_run),
     (UDYAM_RE, _whole("Certificate"), True, _digit_run),
     (CIN_RE, _whole("Certificate"), True, _digit_run),
@@ -551,8 +544,8 @@ SCAN_RULES = [
     (LABELLED_PHONE_RE, _labelled("Phone"), True, _digit_run),
     (PLUS91_PHONE_RE, _whole("Phone"), True, _digit_run),
     (IN_PHONE_RE, _phone, False, _digit_run),
-    (INTL_PHONE_RE, _intl_phone, False, _intl),
-    (IPV4_RE, _whole("IP"), False, _ip),
+    (INTL_PHONE_RE, _intl_phone, False, lambda s, low, digit: digit > 0 and "+" in s),
+    (IPV4_RE, _whole("IP"), False, lambda s, low, digit: digit > 0 and "." in s),
 ]
 LIGHT_RULES = [(pattern, sub, can_match) for pattern, sub, light, can_match in SCAN_RULES if light]
 TEXT_RULES = [(pattern, sub, can_match) for pattern, sub, light, can_match in SCAN_RULES]
@@ -661,7 +654,7 @@ def anon_value(state, key, v, identity, depth):
         return [anon_value(state, key, x, identity, depth + 1) for x in v]
     if isinstance(v, dict):
         return anon_object(state, v, depth + 1)
-    p = key_plan(key, v, identity)
+    p = state.key_plan(key, v, identity)
     answer = _text(key).lower() in FORM_ANSWER_KEYS or (isinstance(v, six.string_types) and p["action"] == "scan")
     if p["action"] not in ("token", "redact") and answer:
         digits = _text(v).strip()
@@ -690,7 +683,11 @@ def anon_object(state, obj, depth):
     out = OrderedDict()
     for k, v in obj.items():
         # a key can itself be data: approvals keyed by email, amounts keyed by vendor name
-        key = scan_text(state, k) if isinstance(k, six.string_types) else k
+        key = base = scan_text(state, k) if isinstance(k, six.string_types) else k
+        n = 1
+        while key in out:  # two keys can become one token (Rahul@Acme.com, rahul@acme.com): keep both values
+            n += 1
+            key = "{} ({})".format(base, n)
         if link and _text(k).lower() in FILE_LABEL_KEYS and isinstance(v, six.string_types) and v:
             out[key] = state.file_token(link, v)
         else:
@@ -703,7 +700,9 @@ def anon_object(state, obj, depth):
 # A key starts at the start of a word (`2email: "x"` is not a key): trying one at every letter of a long
 # word takes time that grows with the square of its length.
 KV_QUOTED_RE = re.compile(r"([\"']?)(?<!\w)([A-Za-z_][\w]*)\1(\s*(?::|=>|=)\s*)u?([\"'])((?:\\.|(?!\4)[^\\\n])*)\4", ASCII)
-KV_YAML_RE = re.compile(r"^(\s*-?\s*)([A-Za-z_][\w]*)(:[ \t]+)(?![\"'{\[|>-])([^\n]+)$", re.M | ASCII)
+# The indent is spaces and tabs only: with \s it also took blank lines, and text with a ":" and many
+# blank lines took time that grows with the cube of its length.
+KV_YAML_RE = re.compile(r"^([ \t]*-?[ \t]*)([A-Za-z_][\w]*)(:[ \t]+)(?![\"'{\[|>-])([^\n]+)$", re.M | ASCII)
 
 
 def kv_text(state, text):
@@ -853,7 +852,9 @@ def looks_like_phones(values):
 def looks_short_numeric(values):
     """Short numbers or decimals. Long digit runs (phones, Aadhaar, accounts) are not."""
     sample = [_text(v).strip() for v in _non_empty(values)]
-    return bool(sample) and all(SHORT_NUMBER_RE.match(s) and ("." in s or len(_digits(s)) <= 8) for s in sample)
+    return bool(sample) and all(
+        len(s) <= 32 and SHORT_NUMBER_RE.match(s) and ("." in s or len(_digits(s)) <= 8) for s in sample
+    )
 
 
 # A column plan: {"action": keep | token | scan | redact, "kind": placeholder prefix}.
@@ -1004,8 +1005,8 @@ def classify_column(name, col_type, values, tables):
 
 
 def apply_cell(state, plan, v):
-    if v is None or v == "":
-        return v
+    if v is None or isinstance(v, bool) or v == "":
+        return v  # true/false (a json column has no type on Redash 7) stay as they are
     replaced = _replace(state, plan, v)
     if replaced is not None:
         return replaced
@@ -1016,8 +1017,8 @@ def apply_cell(state, plan, v):
         if out is None:
             out = state.cells[v] = deep_scan(state, v, 0)
         return out
-    if isinstance(v, (dict, list)):  # JSON in a kept column (email_settings) still gets the light scan
-        return light_scan(state, _json(v))
+    if isinstance(v, (dict, list)):  # JSON in a kept column (email_settings) still gets the key rules
+        return deep_scan(state, v, 0)
     return light_scan(state, v) if isinstance(v, six.string_types) else v
 
 
