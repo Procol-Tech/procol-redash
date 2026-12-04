@@ -196,6 +196,7 @@ KEEP_RE = regex.compile(
     IGNORE,
 )
 SAFE_WORD_RE = regex.compile(r"^(" + CATALOGUE_WORDS + r"|region|district|segment|brand|make)$", IGNORE)
+DATE_OF_BIRTH_RE = regex.compile(r"^(dob|d_o_b|date_?of_?birth|birth_?date|birthday)$", IGNORE)
 ID_SUFFIX_RE = regex.compile(
     r"(_id|_ids|_uuid|_ref|_at|_on|_date|_type|_status|_code|_no|_number|_count|_version|_kind|_mode)$", IGNORE
 )
@@ -685,7 +686,7 @@ def extract_tables(sql):
 
 
 # ── column classification ────────────────────────────────────────────────────
-NAME_LIKE_RE = regex.compile(r"^\p{L}[\p{L}\p{M}.&'()/,\- ]{1,79}$")
+NAME_LIKE_RE = regex.compile(r"^\p{L}[\p{L}\p{M}\p{N}.&'()/,\- ]{1,79}$")
 SHORT_NUMBER_RE = regex.compile(r"^-?[\d,]*\.?\d+(e[+-]?\d+)?$", IGNORE | ASCII)
 STRUCTURED_RE = regex.compile(r"^\s*[{\[]|^---\s")
 
@@ -707,17 +708,37 @@ def _share(values, test):
     return bool(sample) and sum(1 for v in sample if test(_text(v).strip())) / len(sample) >= 0.6
 
 
+def _is_name(s):
+    """A name: letters first, at most 8 words; digits only in names of several words ("Unit 2 Traders")."""
+    words = s.split()
+    return bool(NAME_LIKE_RE.match(s)) and len(words) <= 8 and (len(words) > 1 or not any(c.isdigit() for c in s))
+
+
 def looks_name_like(values):
-    return _share(values, lambda s: bool(NAME_LIKE_RE.match(s)) and len(s.split()) <= 8)
+    return _share(values, _is_name)
 
 
 def looks_like_proper_names(values):
     """Names like "Test User": several words, starting with a capital. Status words ("active") are not."""
-    return _share(values, lambda s: bool(NAME_LIKE_RE.match(s)) and s[0].isupper() and regex.search(r"\s", s))
+    return _share(values, lambda s: _is_name(s) and s[0].isupper() and len(s.split()) > 1)
+
+
+def _is_structured(v):
+    if isinstance(v, (dict, list)):
+        return True
+    s = _text(v).strip()
+    if s.startswith("---"):
+        return True  # a YAML document (PaperTrail object_changes)
+    if not STRUCTURED_RE.search(s):
+        return False
+    try:
+        return isinstance(json.loads(s), (dict, list))
+    except (ValueError, RecursionError):
+        return False  # "[Blocked] Sample Traders" is a name, not JSON
 
 
 def looks_structured(values):
-    return any(isinstance(v, (dict, list)) or STRUCTURED_RE.search(_text(v)) for v in _non_empty(values)[:50])
+    return any(_is_structured(v) for v in _non_empty(values, 50))
 
 
 PHONE_NUMBER_RE = regex.compile(r"^(?:91|0)?" + MOBILE + r"$", ASCII)
@@ -751,23 +772,75 @@ def _redact_plan():
     return {"action": "redact", "kind": "Secret"}
 
 
-def _identity_plan(n, numeric):
-    if not numeric and CREDENTIAL_RE.search(n):
+class _NameFlags:
+    """What a column or JSON key name says, worked out once per name: the same keys come back in every
+    JSON cell of a result, and these ~20 regexes were most of the time spent on JSON-heavy results."""
+
+    __slots__ = (
+        "n",
+        "dob",
+        "credential",
+        "file_name",
+        "sensitive_id",
+        "sensitive_column",
+        "not_identity",
+        "safe_name",
+        "person",
+        "company",
+        "id_suffix",
+        "text",
+        "keep",
+        "safe_word",
+    )
+
+    def __init__(self, n):
+        self.n = n
+        self.dob = bool(DATE_OF_BIRTH_RE.search(n))
+        self.credential = bool(CREDENTIAL_RE.search(n))
+        self.file_name = bool(FILE_NAME_RE.search(n))
+        self.sensitive_id = next((kind for pattern, kind in SENSITIVE_IDS if pattern.search(n)), None)
+        self.sensitive_column = next((kind for pattern, kind in SENSITIVE_COLUMNS if pattern.search(n)), None)
+        self.not_identity = bool(NOT_IDENTITY_RE.search(n))
+        self.safe_name = bool(SAFE_NAME_RE.search(n))
+        self.person = bool(PERSON_RE.search(n))
+        self.company = bool(COMPANY_RE.search(n))
+        self.id_suffix = bool(ID_SUFFIX_RE.search(n))
+        self.text = bool(TEXT_SCAN_RE.search(n))
+        self.keep = bool(KEEP_RE.search(n))
+        self.safe_word = bool(SAFE_WORD_RE.search(n))
+
+
+_NAME_FLAGS = {}
+
+
+def _name_flags(name):
+    """Flags of a name, cached (bounded: JSON keys can be emails or ids, so the set of names is open)."""
+    flags = _NAME_FLAGS.get(name)
+    if flags is None:
+        # Redash renames duplicate columns (name1, email1); `?column?` is an unnamed expression.
+        n = regex.sub(r"(?<=[a-z_])\d+$", "", _text(name or "").strip(), flags=IGNORE).lower()
+        if len(_NAME_FLAGS) > 10000:
+            _NAME_FLAGS.clear()
+        flags = _NAME_FLAGS[name] = _NameFlags(n)
+    return flags
+
+
+def _identity_plan(f, numeric, values):
+    if not numeric and f.credential:
         return _redact_plan()
-    if not numeric and FILE_NAME_RE.search(n):
+    if not numeric and f.file_name:
         return _token_plan("File")
-    for pattern, kind in SENSITIVE_IDS:
-        if pattern.search(n):
-            return _token_plan(kind)
-    for pattern, kind in SENSITIVE_COLUMNS:
-        if not pattern.search(n):
-            continue
-        if NOT_IDENTITY_RE.search(n):
-            return _keep_plan()
-        if kind == "Secret":
-            return _redact_plan()
-        return _token_plan(kind)
-    return None
+    if f.sensitive_id:
+        return _token_plan(f.sensitive_id)
+    kind = f.sensitive_column
+    if kind is None:
+        return None
+    if f.not_identity:
+        # whatsapp_id = 9876543210 is a phone; is_phone_verified, phone_prefix are not
+        return _token_plan("Phone") if kind == "Phone" and looks_like_phones(values) else _keep_plan()
+    if kind == "Secret":
+        return _redact_plan()
+    return _token_plan(kind)
 
 
 def _name_plan(tables):
@@ -780,18 +853,18 @@ def _name_plan(tables):
     return _token_plan("Name")
 
 
-def _value_plan(n, values):
-    if ID_SUFFIX_RE.search(n) and not looks_like_proper_names(values):
+def _value_plan(f, values):
+    if f.id_suffix and not looks_like_proper_names(values):
         return _keep_plan()
-    if TEXT_SCAN_RE.search(n):
+    if f.text:
         return _scan_plan()
-    if KEEP_RE.search(n):
+    if f.keep:
         if looks_like_proper_names(values):
             return _token_plan("Name")
         return _keep_plan()
     if looks_short_numeric(values):
         return _keep_plan()
-    if SAFE_WORD_RE.search(n):
+    if f.safe_word:
         return _scan_plan()
     if looks_name_like(values):
         return _token_plan("Name")
@@ -800,32 +873,33 @@ def _value_plan(n, values):
 
 def classify_column(name, col_type, values, tables):
     """Returns {action: keep | token | scan | redact, kind} for one column."""
-    # Redash renames duplicate columns (name1, email1); `?column?` is an unnamed expression.
-    n = regex.sub(r"(?<=[a-z_])\d+$", "", str(name or "").strip(), flags=IGNORE).lower()
-    t = str(col_type or "").lower()
+    f = _name_flags(name)
+    t = _text(col_type or "").lower()
     numeric = t in ("integer", "float")
+    if f.dob:
+        return _token_plan("Value")
     if t == "boolean":
         return _keep_plan()
     if t in ("date", "datetime"):
         return _keep_plan()
-    plan = _identity_plan(n, numeric)
+    plan = _identity_plan(f, numeric, values)
     if plan:
         return plan
     if looks_structured(values):
         return _scan_plan()
-    if SAFE_NAME_RE.search(n):
+    if f.safe_name:
         return _scan_plan()
-    if not numeric and PERSON_RE.search(n):
+    if not numeric and f.person:
         return _token_plan("Person")
-    if not numeric and COMPANY_RE.search(n):
+    if not numeric and f.company:
         return _token_plan("Company")
-    if n == "name":
+    if f.n == "name":
         return _name_plan(frozenset(tables))
-    if numeric and not ID_SUFFIX_RE.search(n) and not KEEP_RE.search(n) and looks_like_phones(values):
+    if numeric and not f.id_suffix and not f.keep and looks_like_phones(values):
         return _token_plan("Phone")
     if numeric:
         return _keep_plan()
-    return _value_plan(n, values)
+    return _value_plan(f, values)
 
 
 def apply_cell(state, plan, v):
@@ -847,7 +921,9 @@ def apply_cell(state, plan, v):
 # word (case and punctuation between words do not matter). Kept columns (status, codes) are
 # left alone, and a one-word name ("Active") is not spread.
 PROPAGATE_RE = regex.compile(r"^(Company|Person|Name|Address)_")
-WORD_RE = regex.compile(r"[\p{L}\p{N}]+")
+WORD_RE = regex.compile(r"[\p{L}\p{N}_]+")
+# what may stand between two words of one name: "Sample Traders", "Pvt. Ltd.", "A & B", "Ltd (India)"
+NAME_GAP_RE = regex.compile(r"^[\s.,&'()/-]{1,4}$")
 
 
 def _propagatable(tok, orig):
@@ -874,6 +950,9 @@ def propagate(state, rows, text_cols):
     if not names or not text_cols:
         return rows
 
+    def joined(v, spans, i, n):
+        return all(NAME_GAP_RE.match(v[spans[k][1] : spans[k + 1][0]]) for k in range(i, i + n - 1))
+
     def fix(v):
         if not isinstance(v, str) or len(v) < 4:
             return v
@@ -882,7 +961,7 @@ def propagate(state, rows, text_cols):
         while i < len(spans):
             for n in range(min(longest, len(spans) - i), 0, -1):
                 tok = names.get(" ".join(w for _, _, w in spans[i : i + n]))
-                if tok:
+                if tok and joined(v, spans, i, n):
                     out += [v[last : spans[i][0]], tok]
                     last, i = spans[i + n - 1][1], i + n
                     break
@@ -897,7 +976,13 @@ def propagate(state, rows, text_cols):
 def anonymize(rows, plans, state=None):
     """rows: lists aligned with the plans (one per column). Returns (rows, state)."""
     state = state or State()
-    out = [[apply_cell(state, plans[j], v) for j, v in enumerate(r)] for r in rows]
+    # company and person columns first: the same name in a `name` column or in text then reuses
+    # Company_N / Person_N, whatever the column order
+    order = sorted(range(len(plans)), key=lambda j: plans[j]["kind"] not in ("Company", "Person"))
+    out = [list(r) for r in rows]
+    for j in order:
+        for r_out, r in zip(out, rows):
+            r_out[j] = apply_cell(state, plans[j], r[j])
     text_cols = [j for j, p in enumerate(plans) if p["action"] == "scan"]
     return propagate(state, out, text_cols), state
 

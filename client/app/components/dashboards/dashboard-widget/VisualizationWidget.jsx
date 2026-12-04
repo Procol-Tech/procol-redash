@@ -60,7 +60,8 @@ function visualizationWidgetMenuOptions({ widget, canEditDashboard, onParameters
     </Menu.Item>,
     <Menu.Item key="download_anonymized" disabled={isQueryResultEmpty}>
       {!isQueryResultEmpty ? (
-        <Link href={downloadLink("anonymized")} download={downloadName("anonymized")} target="_self">
+        // no `download` attribute: the server names the file, and a refusal (too many rows) shows its message
+        <Link href={downloadLink("anonymized")} target="_self">
           Download as Anonymized CSV File
         </Link>
       ) : (
