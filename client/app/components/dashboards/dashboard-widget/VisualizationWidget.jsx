@@ -58,6 +58,16 @@ function visualizationWidgetMenuOptions({ widget, canEditDashboard, onParameters
         "Download as Excel File"
       )}
     </Menu.Item>,
+    <Menu.Item key="download_anonymized" disabled={isQueryResultEmpty}>
+      {!isQueryResultEmpty ? (
+        // no `download` attribute: the server names the file, and a refusal (too many rows) shows its message
+        <Link href={downloadLink("anonymized")} target="_self">
+          Download as Anonymized CSV File
+        </Link>
+      ) : (
+        "Download as Anonymized CSV File"
+      )}
+    </Menu.Item>,
     (canViewQuery || canEditParameters) && <Menu.Divider key="divider" />,
     canViewQuery && (
       <Menu.Item key="view_query">

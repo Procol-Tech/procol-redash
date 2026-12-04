@@ -81,9 +81,11 @@ def serialize_query_result(query_result, is_api_user):
 
 
 def serialize_query_result_to_dsv(query_result, delimiter):
-    s = io.StringIO()
+    return serialize_data_to_dsv(query_result.data, delimiter)
 
-    query_data = query_result.data
+
+def serialize_data_to_dsv(query_data, delimiter):
+    s = io.StringIO()
 
     fieldnames, special_columns = _get_column_lists(query_data["columns"] or [])
 

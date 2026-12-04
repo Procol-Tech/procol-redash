@@ -11,6 +11,7 @@ from rq.timeouts import JobTimeoutException
 from redash import models
 from redash.models.parameterized_query import ParameterizedQuery
 from redash.permissions import has_access, view_only
+from redash.serializers.anonymized import serialize_query_result_to_anonymized_dsv
 from redash.serializers.query_result import (
     serialize_query_result,
     serialize_query_result_to_dsv,
