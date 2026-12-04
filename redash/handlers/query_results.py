@@ -320,12 +320,13 @@ class QueryResultResource(BaseResource):
 
     @staticmethod
     def make_anonymized_response(query_result):
-        rows = len(json_loads(query_result.data).get('rows') or [])
+        query_data = json_loads(query_result.data)  # parsed once: counted here, anonymized below
+        rows = len(query_data.get('rows') or [])
         if rows > settings.ANONYMIZED_DOWNLOAD_MAX_ROWS:
             abort(400, message="This result has {:,} rows. The anonymized download takes up to {:,}: "
                                "add a LIMIT or a filter to the query.".format(rows, settings.ANONYMIZED_DOWNLOAD_MAX_ROWS))
         headers = {'Content-Type': "text/csv; charset=UTF-8", 'Cache-Control': "no-store"}
-        return make_response(query_result.make_anonymized_csv_content(), 200, headers)
+        return make_response(query_result.make_anonymized_csv_content(query_data), 200, headers)
 
     @staticmethod
     def make_excel_response(query_result):

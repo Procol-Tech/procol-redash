@@ -326,8 +326,9 @@ class QueryResult(db.Model, BelongsToOrgMixin):
     def make_csv_content(self):
         return self._csv_content(json_loads(self.data))
 
-    def make_anonymized_csv_content(self):
-        return self._csv_content(anonymize_query_data(json_loads(self.data), self.query_text))
+    def make_anonymized_csv_content(self, query_data):
+        """query_data: this result's data, already parsed by the caller."""
+        return self._csv_content(anonymize_query_data(query_data, self.query_text))
 
     @staticmethod
     def _csv_content(query_data):

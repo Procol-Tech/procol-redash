@@ -1008,6 +1008,69 @@ class SecondReviewTest(TestCase):
         self.assertNotIn("abcpe1234f", text)
 
 
+class ThirdReviewTest(TestCase):
+    """Cases from the PR #2 review: names next to JSON-like text, names with digits, ids that are phones,
+    date of birth, JSON keys in name spreading, column order."""
+
+    def test_a_bracketed_value_does_not_turn_a_company_column_into_text(self):
+        out = W.anonymize_query_data(
+            {
+                "columns": [{"name": "vendor_name", "type": "string"}],
+                "rows": [{"vendor_name": "[Blocked] Sample Traders"}, {"vendor_name": "Demo Steels"}],
+            },
+            "",
+        )["rows"]
+        self.assertEqual([r["vendor_name"] for r in out], ["Company_1", "Company_2"])
+
+    def test_names_with_digits_are_names_and_codes_are_not(self):
+        values = ["Unit 2 Sample Traders", "24x7 Logistics Pvt Ltd", "Demo Steel"]
+        self.assertEqual(plan("legal_label", "string", values)["kind"], "Name")
+        self.assertEqual(plan("batch", "string", ["B2024A", "C2025B", "D1999Z"])["action"], "scan")
+
+    def test_a_phone_column_named_like_an_id(self):
+        out, text = run([("whatsapp_id", "string")], ["9876543210"])
+        self.assertNotIn("9876543210", text)
+        self.assertEqual(plan("whatsapp_message_id", "string", ["wamid.HBgM"])["action"], "keep")
+
+    def test_date_of_birth_is_replaced(self):
+        for column, col_type in [("date_of_birth", "date"), ("dob", "string"), ("birth_date", "datetime")]:
+            with self.subTest(column=column):
+                out, text = run([(column, col_type)], ["1990-02-03"])
+                self.assertNotIn("1990-02-03", text)
+
+    def test_name_spreading_leaves_json_keys_and_quoted_values_alone(self):
+        out = W.anonymize_query_data(
+            {
+                "columns": [{"name": "name", "type": "string"}, {"name": "notes", "type": "string"}],
+                "rows": [
+                    {"name": "Raw Material", "notes": json.dumps({"raw_material": 5, "a": "Raw", "b": "Material"})}
+                ],
+            },
+            "select name from things",
+        )["rows"][0]
+        self.assertEqual(json.loads(out["notes"]), {"raw_material": 5, "a": "Raw", "b": "Material"})
+
+    def test_one_company_one_placeholder_whatever_the_column_order(self):
+        out = W.anonymize_query_data(
+            {
+                "columns": [
+                    {"name": "name", "type": "string"},
+                    {"name": "vendor_name", "type": "string"},
+                    {"name": "remarks", "type": "string"},
+                ],
+                "rows": [
+                    {
+                        "name": "Sample Traders Ltd",
+                        "vendor_name": "Sample Traders Ltd",
+                        "remarks": "Sample Traders Ltd late",
+                    }
+                ],
+            },
+            "",
+        )["rows"][0]
+        self.assertEqual(out, {"name": "Company_1", "vendor_name": "Company_1", "remarks": "Company_1 late"})
+
+
 class PythonTwoTest(TestCase):
     def test_a_mostly_name_like_column_is_tokenized(self):
         # 23 of 28 values look like names: 0.82 >= 0.6 (true division, not 23 / 28 == 0 on Python 2)
